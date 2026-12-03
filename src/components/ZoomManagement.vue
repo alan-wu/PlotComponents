@@ -41,9 +41,8 @@
         </template>
       </el-popover>
 
-      <el-select size="small" v-model="selectZoom" placeholder="100%" class="zoom-levels">
-        <el-option v-for="item in zoomLevels" :key="item.value" :label="item.label" :value="item.value"> </el-option>
-      </el-select>
+      <!-- Values that aren't options (e.g. 221% after a wheel zoom) are shown as they are. -->
+      <el-select-v2 v-model="selectZoom" :options="zoomLevels" size="small" placeholder="100%" class="zoom-levels" />
       <!-- The commented part remains unchanged -->
       <el-popover
         v-model="hoverVisibilities[2].value"
@@ -76,7 +75,7 @@
  * `xaxis.range` / `yaxis.range`, resetting sets `autorange`, and range changes made by the
  * plot itself (e.g. mouse wheel or drag zoom) are read back from the same layout.
  */
-import {ElSelect, ElOption, ElPopover} from 'element-plus'
+import {ElSelectV2, ElPopover} from 'element-plus'
 import {MapSvgSpriteColor, MapSvgIcon} from '@abi-software/svg-sprite'
 import {computed, ref, toValue, watch} from 'vue'
 
