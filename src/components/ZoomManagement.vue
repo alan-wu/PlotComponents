@@ -70,7 +70,11 @@
 
 <script setup>
 /**
- * A component to manage zooming a plotly plot with interface elements external to the plot itself.
+ * A component to manage zooming a plot with interface elements external to the plot itself.
+ *
+ * It works through the plot's (Plotly-shaped) layout, bound with v-model: zooming writes
+ * `xaxis.range` / `yaxis.range`, resetting sets `autorange`, and range changes made by the
+ * plot itself (e.g. mouse wheel or drag zoom) are read back from the same layout.
  */
 import {ElSelect, ElOption, ElPopover} from 'element-plus'
 import {MapSvgSpriteColor, MapSvgIcon} from '@abi-software/svg-sprite'
@@ -79,31 +83,49 @@ import {computed, ref, toValue, watch} from 'vue'
 const plotlyLayout = defineModel()
 
 const props = defineProps({
-    /**
-   * The element the plotly plot is created on.
+  /**
+   * Flag to indicate that the plot is ready to be interacted with, false by default.
+   */
+  ready: {
+    type: Boolean,
+    default: false
+  },
+  /**
+   * The full (un-zoomed) range of the plot, `{x: [min, max], y: [min, max]}`.
+   * Zoom levels are relative to this range. Update it whenever the plot re-ranges
+   * automatically (new data or reset).
+   */
+  fullRange: {
+    type: Object,
+    default: null
+  },
+  /**
+   * Deprecated, use `ready` and `fullRange`. The element a Plotly plot is created on;
+   * when given, Plotly relayout events are also listened to.
    */
   plotlyPlot: {
     type: Element,
     default: null
   },
   /**
-   * Flag to indicate that the plotly plot is ready to be interacted with, false by default.
+   * Deprecated, use `ready`. Flag to indicate that the Plotly plot is ready.
    */
-   plotlyPlotReady: {
+  plotlyPlotReady: {
     type: Boolean,
     default: false
   },
   /**
    * Flag to indicate that the data has been fundamentally changed, false by default.
+   * Only used when `fullRange` isn't given.
    */
-   dataReset: {
+  dataReset: {
     type: Boolean,
     default: false
   },
   /**
    * Flag to indicate that help should be enabled, off by defult.
    */
-   helpModeOn: {
+  helpModeOn: {
     type: Boolean,
     default: false
   }
@@ -115,51 +137,109 @@ const selectZoom = ref('100%')
 const zoom = ref(100)
 const maxZoom = 800
 
-let initialisationPerformed = false
+let plotlyListenerAdded = false
 let tooltipWait = null
-let initialRange = []
+const initialRange = ref([0, 0, 0, 0])
 
-const enableControls = computed(() => toValue(props.plotlyPlot) instanceof Element && toValue(props.plotlyPlotReady))
+const isReady = computed(() => toValue(props.ready) || toValue(props.plotlyPlotReady))
+const enableControls = computed(() => isReady.value && validRange(currentInitialRange()))
 const zoomInDisabled = computed(() => zoom.value >= maxZoom)
 const zoomOutDisabled = computed(() => zoom.value <= 100)
 const zoomResetDisabled = computed(() => zoom.value == 100)
+
+function validRange(arr) {
+  return arr.length === 4 && arr.every(Number.isFinite) && arr[1] > arr[0] && arr[3] > arr[2]
+}
+
+function sameRange(a, b) {
+  return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 1e-9 * Math.max(1, Math.abs(v)))
+}
+
+function fullRangeToArray() {
+  const r = toValue(props.fullRange)
+  if (!r?.x || !r?.y) return null
+  return [Number(r.x[0]), Number(r.x[1]), Number(r.y[0]), Number(r.y[1])]
+}
+
+// Reading props.fullRange here keeps enableControls reactive to it.
+function currentInitialRange() {
+  return fullRangeToArray() ?? initialRange.value
+}
 
 function layoutRangeToArray() {
   const layout = toValue(plotlyLayout)
   let arr = [0, 0, 0, 0]
   if (layout?.xaxis?.range !== undefined) {
-    arr[0] = layout.xaxis.range[0]
-    arr[1] = layout.xaxis.range[1]
+    arr[0] = Number(layout.xaxis.range[0])
+    arr[1] = Number(layout.xaxis.range[1])
   }
   if (layout?.yaxis?.range !== undefined) {
-    arr[2] = layout.yaxis.range[0]
-    arr[3] = layout.yaxis.range[1]
+    arr[2] = Number(layout.yaxis.range[0])
+    arr[3] = Number(layout.yaxis.range[1])
   }
   return arr
 }
 
+function resetZoomLevel() {
+  zoom.value = 100
+  selectZoom.value = '100%'
+}
+
+watch(
+  () => toValue(props.fullRange),
+  () => {
+    const full = fullRangeToArray()
+    if (full && validRange(full)) {
+      initialRange.value = full
+      if (sameRange(layoutRangeToArray(), full) || toValue(plotlyLayout)?.xaxis?.range === undefined) {
+        resetZoomLevel()
+      }
+    }
+  },
+  {immediate: true, deep: true}
+)
+
 watch(
   () => props.dataReset,
   () => {
-    if (toValue(props.dataReset)) {
-      initialRange = layoutRangeToArray()
+    if (toValue(props.dataReset) && !fullRangeToArray()) {
+      initialRange.value = layoutRangeToArray()
     }
   }
 )
 
 watch(
-  () => props.plotlyPlotReady,
+  isReady,
   () => {
-    if (toValue(props.plotlyPlotReady) && !initialisationPerformed) {
-      initialRange = layoutRangeToArray()
-      props.plotlyPlot.on('plotly_relayout', plotLayoutChanged)
-      initialisationPerformed = true
+    if (!isReady.value) return
+    if (!fullRangeToArray()) {
+      initialRange.value = layoutRangeToArray()
+    }
+    const plot = toValue(props.plotlyPlot)
+    if (!plotlyListenerAdded && plot && typeof plot.on === 'function') {
+      plot.on('plotly_relayout', plotLayoutChanged)
+      plotlyListenerAdded = true
+    }
+  },
+  {immediate: true}
+)
+
+// Range changes made by the plot itself (wheel / drag zoom) arrive through the layout.
+let lastSeenRange = null
+watch(
+  () => layoutRangeToArray(),
+  now => {
+    if (lastSeenRange && sameRange(now, lastSeenRange)) return
+    lastSeenRange = now
+    if (validRange(now) && validRange(initialRange.value)) {
+      plotLayoutChanged()
     }
   }
 )
 
 watch(selectZoom, () => {
-  const selectZoomValue = typeof toValue(selectZoom) === 'number' ? toValue(selectZoom) : Number(toValue(selectZoom).replace('%', ''))
+  const selectZoomValue =
+    typeof toValue(selectZoom) === 'number' ? toValue(selectZoom) : Number(toValue(selectZoom).replace('%', ''))
   if (selectZoomValue !== toValue(zoom)) {
     const positiveChange = selectZoomValue > toValue(zoom)
     const zoomOffset = toValue(zoom) % 100
@@ -171,28 +251,38 @@ watch(selectZoom, () => {
 })
 
 function resetView() {
-  zoom.value = 100
-  selectZoom.value = toValue(zoom)
-  plotlyLayout.value = {...toValue(plotlyLayout), ...{xaxis: {autorange: true, showspikes: false}, yaxis: {autorange: true, showspikes: false}}}
+  resetZoomLevel()
+  const layout = toValue(plotlyLayout) ?? {}
+  const xaxis = {...layout.xaxis, autorange: true, showspikes: false}
+  const yaxis = {...layout.yaxis, autorange: true, showspikes: false}
+  delete xaxis.range
+  delete yaxis.range
+  // Assign once: a v-model's local value only updates after the parent re-renders.
+  plotlyLayout.value = {...layout, xaxis, yaxis}
 }
 
 function calcZoom(level) {
-  const xInterval = (initialRange[1] - initialRange[0]) / (2 * level)
-  const xMidPoint = (initialRange[1] + initialRange[0]) / 2
-  const yInterval = (initialRange[3] - initialRange[2]) / (2 * level)
-  const yMidPoint = (initialRange[3] + initialRange[2]) / 2
+  const xInterval = (initialRange.value[1] - initialRange.value[0]) / (2 * level)
+  const xMidPoint = (initialRange.value[1] + initialRange.value[0]) / 2
+  const yInterval = (initialRange.value[3] - initialRange.value[2]) / (2 * level)
+  const yMidPoint = (initialRange.value[3] + initialRange.value[2]) / 2
   return [xMidPoint - xInterval, xMidPoint + xInterval, yMidPoint - yInterval, yMidPoint + yInterval]
 }
 
 function calcZoomPercentage(range) {
-  return Math.round((100 * (initialRange[1] - initialRange[0])) / (range[1] - range[0]))
+  return Math.round((100 * (initialRange.value[1] - initialRange.value[0])) / (range[1] - range[0]))
 }
 
 function applyZoomToLayout(newZoom) {
-  let newLayout = {...toValue(plotlyLayout), ...{xaxis: {range: [newZoom[0], newZoom[1]]}, yaxis: {range: [newZoom[2], newZoom[3]]}}}
+  if (sameRange(layoutRangeToArray(), newZoom)) return
+  const layout = toValue(plotlyLayout) ?? {}
+  let newLayout = {
+    ...layout,
+    ...{xaxis: {...layout.xaxis, range: [newZoom[0], newZoom[1]]}, yaxis: {...layout.yaxis, range: [newZoom[2], newZoom[3]]}}
+  }
   delete newLayout.xaxis.autorange
   delete newLayout.yaxis.autorange
-
+  lastSeenRange = newZoom
   plotlyLayout.value = newLayout
 }
 
@@ -224,13 +314,13 @@ function createZoomPercentages() {
   }
 }
 
-function plotLayoutChanged(eventData) {
+function plotLayoutChanged() {
   const now = layoutRangeToArray()
   const limitedRange = [
-    Math.max(now[0], initialRange[0]),
-    Math.min(now[1], initialRange[1]),
-    Math.max(now[2], initialRange[2]),
-    Math.min(now[3], initialRange[3])
+    Math.max(now[0], initialRange.value[0]),
+    Math.min(now[1], initialRange.value[1]),
+    Math.max(now[2], initialRange.value[2]),
+    Math.min(now[3], initialRange.value[3])
   ]
   applyZoomToLayout(limitedRange)
   zoom.value = calcZoomPercentage(limitedRange)
