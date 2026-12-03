@@ -9,7 +9,7 @@ export default defineConfig(({command, mode}) => {
   const config = {
     resolve: {
       alias: [
-        {find: '@', replacement: path.resolve(__dirname, './src')},
+        {find: '@', replacement: path.resolve(import.meta.dirname, './src')},
         {
           // this is required for the SCSS modules
           find: /^~(.*)$/,
@@ -43,7 +43,7 @@ export default defineConfig(({command, mode}) => {
     ],
     build: {
       lib: {
-        entry: path.resolve(__dirname, './src/index.js'),
+        entry: path.resolve(import.meta.dirname, './src/index.js'),
         name: 'PlotComponents',
         fileName: 'plotcomponents'
       },
@@ -51,10 +51,15 @@ export default defineConfig(({command, mode}) => {
         commonjsOptions: {transformMixedEsModules: true} // Change
       },
       rollupOptions: {
-        external: ['vue'],
+        // Vue and Element Plus are peer dependencies, left out so that the app's own copies
+        // are used. Element Plus styles (its `style` and `theme-chalk` files) are still
+        // bundled into plotcomponents.css.
+        external: ['vue', /^element-plus(?!.*\/(style|theme-chalk)\/)/],
         output: {
           globals: {
-            vue: 'Vue'
+            vue: 'Vue',
+            'element-plus': 'ElementPlus',
+            'element-plus/es': 'ElementPlus'
           }
         }
       }
