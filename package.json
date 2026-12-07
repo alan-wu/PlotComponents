@@ -1,9 +1,9 @@
 {
   "name": "@abi-software/plotcomponents",
-  "version": "0.2.4",
+  "version": "0.3.0-beta",
   "scripts": {
-    "build-package": "vite build",
-    "version": "npm run build-package",
+    "build-bundle": "vite build",
+    "version": "npm run build-bundle",
     "release:beta": "npm version prerelease --preid=beta; npm publish --tag beta",
     "release:minor": "npm version minor; npm publish",
     "release:patch": "npm version patch;  npm publish",
